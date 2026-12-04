@@ -1,0 +1,1 @@
+record StandardTrip(String driver, String tripId, long fare) implements Trip {}
