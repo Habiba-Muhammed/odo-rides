@@ -1,169 +1,118 @@
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.io.IOException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
 
-// Odo Rides: daily driver settlement.
-// Reads the day's trip logs, split across many files, and totals what each driver
-// earned, in pesewas. On a standard ride the driver keeps 80% of the fare; on a pool
-// ride, where the fare is split between riders, the driver keeps 70%. It works most
-// days. Run "stress" to see the trouble the finance team keeps hitting.
 public class BatchTally {
 
     static final int FILES = 150;
     static final int RECORDS_PER_FILE = 60;
-    static final Path DATA = Paths.get("data");
-
-    // Shared tallies. These are final, so they are safe to share... right?
-    final Map<String, Long> totals = new HashMap<>();   // pesewas earned per driver
-    long poolFares = 0;                                   // pool fares collected, for the pool report
-    final List<String> warnings = new ArrayList<>();     // one settlement note per pool trip
-
-    // Counts every log reader opened and closed. The stress mode reports them.
-    static final AtomicInteger READERS_OPENED = new AtomicInteger();
-    static final AtomicInteger READERS_CLOSED = new AtomicInteger();
+    static final Path DATA = Path.of("data");
+    static final Path REPORT = Path.of("target", "settlement-report.csv");
+    static final int SETTLEMENT_THREADS = 8;
 
     public static void main(String[] args) throws Exception {
-        String cmd = args.length > 0 ? args[0] : "run";
-        switch (cmd) {
+        String command = args.length > 0 ? args[0] : "run";
+        switch (command) {
             case "generate" -> generate();
-            case "stress" -> stress(args.length > 1 ? Integer.parseInt(args[1]) : 200,
-                                    args.length > 2 ? Integer.parseInt(args[2]) : 16);
-            default -> new BatchTally().runOnce();
+            case "stress" -> stress(
+                    args.length > 1 ? Integer.parseInt(args[1]) : 200,
+                    args.length > 2 ? Integer.parseInt(args[2]) : 16);
+            default -> runOnce();
         }
     }
 
-    // Read one log file and add its records to the shared tallies.
-    void processFile(Path f) {
-        try {
-            BufferedReader r = openLog(f);
-            String line;
-            while ((line = r.readLine()) != null) {
-                String[] p = line.split(",");
-                String key = p[0];
-                String id = p[1];
-                String type = p[2];
-                long value = Long.parseLong(p[3]);
-                if (type.equals("STANDARD")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 80 / 100);
-                } else if (type.equals("POOL")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 70 / 100);
-                    poolFares = poolFares + value;
-                    addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
+    static void runOnce() throws IOException {
+        SettlementResult result = SettlementJob.run(LogFiles.listLogs(DATA), SETTLEMENT_THREADS);
+        System.out.println("Earnings per driver (pesewas):");
+        new TreeMap<>(result.byDriver()).forEach((driver, total) ->
+                System.out.println("  " + driver + ": " + total.payoutPesewas()));
+        System.out.println("Pool fares collected: " + result.poolFares()
+                + " (" + result.poolNotes().size() + " pool trips)");
+        System.out.println("Total paid to drivers: " + result.grandTotal());
+        SettlementReport.write(result, REPORT);
+        System.out.println("Payout report written to " + REPORT.toAbsolutePath());
+    }
+
+    static void stress(int runs, int threads) throws IOException {
+        String[] expected = Files.readString(DATA.resolve("EXPECTED.txt")).trim().split(",");
+        long expectedGrandTotal = Long.parseLong(expected[0]);
+        long expectedPoolFares = Long.parseLong(expected[1]);
+        int expectedPoolNoteCount = Integer.parseInt(expected[2]);
+
+        List<Path> logFiles = LogFiles.listLogs(DATA);
+        LogFiles.resetCounters();
+        int wrongRuns = 0;
+        int failedRuns = 0;
+        int failuresPrinted = 0;
+        for (int run = 0; run < runs; run++) {
+            try {
+                SettlementResult result = SettlementJob.run(logFiles, threads);
+                boolean isWrong = result.grandTotal() != expectedGrandTotal
+                        || result.poolFares() != expectedPoolFares
+                        || result.poolNotes().size() != expectedPoolNoteCount;
+                if (isWrong) {
+                    wrongRuns++;
+                    if (failuresPrinted++ < 10) {
+                        System.out.println("run " + run + ": grand " + result.grandTotal()
+                                + " (expected " + expectedGrandTotal + ")");
+                    }
+                }
+            } catch (SettlementException failure) {
+                wrongRuns++;
+                failedRuns++;
+                if (failuresPrinted++ < 10) {
+                    System.out.println("run " + run + ": failed: " + failure.getMessage());
                 }
             }
-        } catch (IOException e) {
-            System.out.println("could not read " + f + ": " + e.getMessage());
         }
+        System.out.println("--- " + runs + " runs on " + threads + " threads: " + wrongRuns + " wrong, "
+                + failedRuns + " with a failed file, " + (runs - wrongRuns) + " correct");
+        System.out.println("--- log readers opened: " + LogFiles.READERS_OPENED.get()
+                + ", closed: " + LogFiles.READERS_CLOSED.get());
     }
 
-    void addWarning(String msg) {
-        boolean seen = false;
-        for (String w : warnings) {
-            if (w.equals(msg)) { seen = true; break; }
-        }
-        if (!seen) warnings.add(msg);
-    }
-
-    long tally(int threads) throws Exception {
-        totals.clear(); poolFares = 0; warnings.clear();
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        for (Path f : listData()) pool.execute(() -> processFile(f));
-        pool.shutdown();
-        pool.awaitTermination(1, TimeUnit.MINUTES);
-        long grand = 0;
-        for (long v : totals.values()) grand += v;
-        return grand;
-    }
-
-    void runOnce() throws Exception {
-        long grand = tally(8);
-        System.out.println("Earnings per driver (pesewas):");
-        new TreeMap<>(totals).forEach((k, v) -> System.out.println("  " + k + ": " + v));
-        System.out.println("Pool fares collected: " + poolFares + " (" + warnings.size() + " pool trips)");
-        System.out.println("Total paid to drivers: " + grand);
-    }
-
-    static BufferedReader openLog(Path f) throws IOException {
-        READERS_OPENED.incrementAndGet();
-        return new BufferedReader(new FileReader(f.toFile())) {
-            @Override public void close() throws IOException {
-                READERS_CLOSED.incrementAndGet();
-                super.close();
-            }
-        };
-    }
-
-    static List<Path> listData() throws IOException {
-        List<Path> out = new ArrayList<>();
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(DATA, "*.log")) {
-            for (Path p : ds) out.add(p);
-        }
-        out.sort(Comparator.naturalOrder());
-        return out;
-    }
-
-    // ---------------------------------------------------------------- generate
     static void generate() throws IOException {
         Files.createDirectories(DATA);
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(DATA, "*.log")) {
-            for (Path p : ds) Files.delete(p);
+        try (DirectoryStream<Path> logFiles = Files.newDirectoryStream(DATA, "*.log")) {
+            for (Path logFile : logFiles) {
+                Files.delete(logFile);
+            }
         }
-        Random rnd = new Random(42);
-        long expectedGrand = 0, expectedScalar = 0;
-        Set<String> expectedWarnings = new HashSet<>();
-        for (int i = 0; i < FILES; i++) {
-            StringBuilder sb = new StringBuilder();
-            int hour = i % 15 + 6;
-            for (int j = 0; j < RECORDS_PER_FILE; j++) {
-                String driver = String.format("DRIVER_%02d", rnd.nextInt(12) + 1);
-                String trip = String.format("T%03d-%02d", i + 1, j + 1);
-                long fare = 1500 + rnd.nextInt(6000);
-                if (rnd.nextInt(14) == 0) {
-                    sb.append(driver).append(',').append(trip).append(",POOL,").append(fare).append('\n');
-                    expectedGrand += fare * 70 / 100;
-                    expectedScalar += fare;
-                    expectedWarnings.add("Pool trip " + trip + " for " + driver + ": fare " + fare + ", driver share 70%");
+        Random random = new Random(42);
+        long expectedGrandTotal = 0;
+        long expectedPoolFares = 0;
+        Set<String> expectedPoolNotes = new HashSet<>();
+        for (int fileIndex = 0; fileIndex < FILES; fileIndex++) {
+            StringBuilder logLines = new StringBuilder();
+            int hour = fileIndex % 15 + 6;
+            for (int recordIndex = 0; recordIndex < RECORDS_PER_FILE; recordIndex++) {
+                String driver = String.format("DRIVER_%02d", random.nextInt(12) + 1);
+                String tripId = String.format("T%03d-%02d", fileIndex + 1, recordIndex + 1);
+                long fare = 1500 + random.nextInt(6000);
+                if (random.nextInt(14) == 0) {
+                    logLines.append(driver).append(',').append(tripId).append(",POOL,").append(fare).append('\n');
+                    expectedGrandTotal += fare * 70 / 100;
+                    expectedPoolFares += fare;
+                    expectedPoolNotes.add("Pool trip " + tripId + " for " + driver + ": fare " + fare
+                            + ", driver share 70%");
                 } else {
-                    sb.append(driver).append(',').append(trip).append(",STANDARD,").append(fare).append('\n');
-                    expectedGrand += fare * 80 / 100;
+                    logLines.append(driver).append(',').append(tripId).append(",STANDARD,").append(fare).append('\n');
+                    expectedGrandTotal += fare * 80 / 100;
                 }
             }
-            Files.writeString(DATA.resolve(String.format("trips_%03d_h%02d.log", i + 1, hour)), sb.toString());
+            Files.writeString(DATA.resolve(String.format("trips_%03d_h%02d.log", fileIndex + 1, hour)),
+                    logLines.toString());
         }
         Files.writeString(DATA.resolve("EXPECTED.txt"),
-                expectedGrand + "," + expectedScalar + "," + expectedWarnings.size() + "\n");
-        System.out.println("Generated " + FILES + " files. Expected: grand total " + expectedGrand
-                + ", pool fares " + expectedScalar + ", " + expectedWarnings.size() + " pool settlement notes.");
-    }
-
-    // ---------------------------------------------------------------- stress
-    static void stress(int runs, int threads) throws Exception {
-        String[] e = Files.readString(DATA.resolve("EXPECTED.txt")).trim().split(",");
-        long expGrand = Long.parseLong(e[0]), expScalar = Long.parseLong(e[1]);
-        int expWarnings = Integer.parseInt(e[2]);
-        AtomicInteger crashedWorkers = new AtomicInteger();
-        Thread.setDefaultUncaughtExceptionHandler((t, ex) -> crashedWorkers.incrementAndGet());
-        READERS_OPENED.set(0);
-        READERS_CLOSED.set(0);
-        int wrong = 0, crashedRuns = 0, shown = 0;
-        for (int i = 0; i < runs; i++) {
-            int before = crashedWorkers.get();
-            BatchTally job = new BatchTally();
-            long grand = job.tally(threads);
-            boolean crashed = crashedWorkers.get() > before;
-            boolean bad = grand != expGrand || job.poolFares != expScalar || job.warnings.size() != expWarnings;
-            if (crashed) crashedRuns++;
-            if (bad) wrong++;
-            if ((crashed || bad) && shown++ < 10) {
-                System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
-                        + job.poolFares + " (expected " + expScalar + "), pool settlement notes " + job.warnings.size()
-                        + " (expected " + expWarnings + ")" + (crashed ? ", a worker thread crashed" : ""));
-            }
-        }
-        System.out.println("--- " + runs + " runs on " + threads + " threads: " + wrong + " wrong, "
-                + crashedRuns + " with a crashed worker, " + (runs - wrong) + " correct");
-        System.out.println("--- log readers opened: " + READERS_OPENED.get() + ", closed: " + READERS_CLOSED.get());
+                expectedGrandTotal + "," + expectedPoolFares + "," + expectedPoolNotes.size() + "\n");
+        System.out.println("Generated " + FILES + " files. Expected: grand total " + expectedGrandTotal
+                + ", pool fares " + expectedPoolFares + ", " + expectedPoolNotes.size()
+                + " pool settlement notes.");
     }
 }
