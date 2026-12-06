@@ -53,10 +53,13 @@ public class LogFilesTests {
         Path file = dir.resolve("bad.log");
         Files.writeString(file, "DRIVER_01,T1,DELIVERY,5000\n");
         LogFiles.resetCounters();
+        boolean threw = false;
         try {
             FileSettler.settle(file);
-        } catch (SettlementException ignored) {
+        } catch (SettlementException e) {
+            threw = true;
         }
+        check("bad line makes the settlement throw", threw);
         check("reader is closed even when a line fails to parse",
                 LogFiles.READERS_OPENED.get() == 1 && LogFiles.READERS_CLOSED.get() == 1);
         deleteDir(dir);

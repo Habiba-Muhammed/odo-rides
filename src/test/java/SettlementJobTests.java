@@ -72,10 +72,13 @@ public class SettlementJobTests {
     static void failingRunStillClosesEveryReader() throws IOException {
         Path dir = createLogsWithOneBadFile();
         LogFiles.resetCounters();
+        boolean threw = false;
         try {
             SettlementJob.run(LogFiles.listLogs(dir), 4);
-        } catch (SettlementException ignored) {
+        } catch (SettlementException e) {
+            threw = true;
         }
+        check("the run with a bad file throws", threw);
         int opened = LogFiles.READERS_OPENED.get();
         check("a failed run still closes every reader it opened",
                 opened > 0 && opened == LogFiles.READERS_CLOSED.get());

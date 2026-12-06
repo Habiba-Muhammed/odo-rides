@@ -55,20 +55,25 @@ public class SettlementTests {
     }
 
     static void rejectsSignedFare() {
-        try {
-            TripParser.parse("DRIVER_01,T1,STANDARD,+1000", Path.of("x.log"), 1);
-            check("signed fare +1000 is rejected", false);
-        } catch (SettlementException e) {
-            check("signed fare +1000 is rejected", true);
-        }
+        String message = thrownMessage(() ->
+                TripParser.parse("DRIVER_01,T1,STANDARD,+1000", Path.of("x.log"), 1));
+        check("signed fare +1000 is rejected for the right reason",
+                message != null && message.contains("'+1000'") && message.contains("whole pesewas"));
     }
 
     static void rejectsEmptyDriver() {
+        String message = thrownMessage(() ->
+                TripParser.parse(",T1,STANDARD,1000", Path.of("x.log"), 1));
+        check("empty driver name is rejected for the right reason",
+                message != null && message.contains("empty driver name"));
+    }
+
+    static String thrownMessage(Runnable action) {
         try {
-            TripParser.parse(",T1,STANDARD,1000", Path.of("x.log"), 1);
-            check("empty driver name is rejected", false);
+            action.run();
+            return null;
         } catch (SettlementException e) {
-            check("empty driver name is rejected", true);
+            return e.getMessage();
         }
     }
 

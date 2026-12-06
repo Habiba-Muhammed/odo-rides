@@ -42,8 +42,21 @@ public class SettlementReportTests {
         }
         check("driver rows add up to the TOTAL row",
                 tripSum == result.tripCount() && payoutSum == result.grandTotal());
-        check("sample data has 9000 trips", result.tripCount() == 9000);
+        check("trip count matches the non-blank lines in the data folder",
+                result.tripCount() == countTripLines(BatchTally.DATA));
         Files.delete(file);
+    }
+
+    static int countTripLines(Path dir) throws Exception {
+        int count = 0;
+        for (Path log : LogFiles.listLogs(dir)) {
+            for (String line : Files.readAllLines(log)) {
+                if (!line.isBlank()) {
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     static void check(String name, boolean ok) {
