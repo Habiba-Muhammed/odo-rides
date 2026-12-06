@@ -1,35 +1,29 @@
 # Odo Rides: Daily Driver Settlement
 
-Starter repository for the **Java Advanced** applied lab. Read the lab brief
-alongside this repository; it explains the business, what you must deliver, and how
-your work is assessed.
+Odo Rides reads the day's trip logs and works out what each driver earned. Standard rides pay the driver 80% of the fare, and pool rides pay 70%. Files are settled concurrently, and each run either returns complete totals or fails. If a record is invalid, the run stops and reports the file and line, so no partial totals are printed.
 
-## What this is
+## Build and run
 
-This is the settlement job that reads the day's trip logs and totals what each driver earned, at different shares for standard and pool rides. It passes casual use, but under load it is unreliable: the totals are
-sometimes wrong, now and then it crashes, and it leaks resources the longer it runs.
-Your job is to work out why, fix it properly, and prove it is fixed, without changing
-what it reports.
+Use JDK 21. Run these commands from the project root, which contains `data/`.
 
-## Running it
-
-Plain Java, no external dependencies. You need JDK 21. Sample data is already in `data/`.
-
-```bash
+```
 javac -d target/classes src/main/java/*.java
-
-# run the job once: prints driver earnings and writes target/settlement-report.csv
 java -cp target/classes BatchTally run
-
-# reproduce the failures: runs the job many times and compares each result
-# with the known correct answer (default 200 runs on 16 threads)
 java -cp target/classes BatchTally stress
-java -cp target/classes BatchTally stress 500 8     # runs, then threads
+java -cp target/classes BatchTally stress 500 8
+```
 
-# regenerate the sample data (optional; rewrites data/ and the expected answer)
-java -cp target/classes BatchTally generate
+The project also has a `pom.xml`, so `mvn compile` builds the same classes into `target/classes`. The commands above do not need Maven.
 
-# run the tests (plain Java, no dependencies; run from the project folder)
+`java -cp target/classes BatchTally run` prints earnings per driver and writes the payout report to `target/settlement-report.csv`. The program has no external dependencies.
+
+`java -cp target/classes BatchTally stress` runs the whole job repeatedly and compares each result with `data/EXPECTED.txt`. Its arguments are the number of runs, then the number of threads. It reports how many runs were wrong or failed, and how many log readers were opened and closed.
+
+To regenerate the sample dataset, run `java -cp target/classes BatchTally generate`. This replaces the logs and expected totals under `data/`.
+
+## Tests
+
+```
 javac -d target/test-classes -cp target/classes src/test/java/*.java
 java -cp "target/classes;target/test-classes" SettlementTests
 java -cp "target/classes;target/test-classes" SettlementJobTests
@@ -37,11 +31,11 @@ java -cp "target/classes;target/test-classes" LogFilesTests
 java -cp "target/classes;target/test-classes" SettlementReportTests
 ```
 
-Run `stress` first, before changing anything. It is your evidence: note how many runs
-come out wrong, how many had a worker thread crash, and the count of log readers opened
-and closed. Run it again after each fix.
+On macOS or Linux, replace the `;` in the classpath with `:`, for example `java -cp "target/classes:target/test-classes" SettlementTests`.
 
-## Evidence
+The tests are plain Java and need no extra tools. Some of them read `data/`, so run them from the project root.
 
-- [Starter diagnosis and stress evidence](DIAGNOSIS.md)
-- [Final design and verification](DESIGN_DECISIONS.md)
+## Lab evidence
+
+* [Starter diagnosis and stress evidence](https://github.com/Habiba-Muhammed/odo-rides/blob/main/DIAGNOSIS.md)
+* [Final design and verification](https://github.com/Habiba-Muhammed/odo-rides/blob/main/DESIGN_DECISIONS.md)
