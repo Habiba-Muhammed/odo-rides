@@ -41,9 +41,7 @@ Run `stress` first, before changing anything. It is your evidence: note how many
 come out wrong, how many had a worker thread crash, and the count of log readers opened
 and closed. Run it again after each fix.
 
-## What to hand in
+## Evidence
 
-See the lab brief: DIAGNOSIS.md, committed before your first code change and using the
-stress results as evidence; a corrected version that is right under load, with before and
-after stress results; a short design rationale; and one improvement. You will talk
-through your work in a live review.
+- [Starter diagnosis and stress evidence](DIAGNOSIS.md)
+- [Final design and verification](DESIGN_DECISIONS.md)
